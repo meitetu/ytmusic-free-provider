@@ -58,7 +58,7 @@ Music Assistant が同梱する `ytmusicapi` 1.12.3（1.12.2 以降）は、種�
 外部スクリプトをパイプ実行せず、保存して内容を確認してから実行します。
 
 ```sh
-VERSION='v1.2.3'
+VERSION='v1.2.4'
 curl -fL --proto '=https' --tlsv1.2 \
   "https://raw.githubusercontent.com/meitetu/ytmusic-free-provider/$VERSION/scripts/install_watcher_addon.sh" \
   -o /tmp/install_watcher_addon.sh
@@ -73,31 +73,32 @@ Home Assistant のアドオンストアで再読み込みし、ローカルア�
 Supervisor による MA コンテナの再作成後にも、Watcher がコピーを復旧します。
 これは仕組みの説明であり、HAOS 実機での復旧確認を意味しません。
 
-#### v1.2.2 からの更新
+#### v1.2.3 からの更新
 
-Fork の `v1.2.3` は、本家の MA 2.10 おすすめ表示対応とホームフィード取得改善を
-取り込み、おすすめのキャッシュも言語・アカウント別に分離します。Cookie の再入力や
-プロバイダーの削除・追加は不要です。MA の再起動中は再生が止まります。
+Fork の `v1.2.4` は、日本語設定でキーワード検索が何も返さず、URL の貼り付け
+でしか結果が出なかった問題を修正します（詳細は上記「日本語設定でキーワード検索が
+空になる問題」）。v1.2.3 のおすすめ表示対応・ホームフィード改善はそのまま含みます。
+Cookie の再入力やプロバイダーの削除・追加は不要です。MA の再起動中は再生が止まります。
 
 Watcher を固定タグで導入した場合は、先に Watcher を停止し、両方の取得元を同じタグに
 揃えてください。Advanced SSH & Web Terminal で単体インストーラを実行する例:
 
 ```sh
 curl -fL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/meitetu/ytmusic-free-provider/v1.2.3/scripts/install_provider.sh \
+  https://raw.githubusercontent.com/meitetu/ytmusic-free-provider/v1.2.4/scripts/install_provider.sh \
   -o /tmp/install_provider.sh
-sh /tmp/install_provider.sh --repo-owner meitetu --ref v1.2.3 \
+sh /tmp/install_provider.sh --repo-owner meitetu --ref v1.2.4 \
   --ma-id app_d5369777_music_assistant --force
 ```
 
 `--ma-id` はこの Fork の利用環境で確認した名前です。他の環境では `docker ps` の
-Music Assistant コンテナ名に置き換えてください。Watcher も `v1.2.3` の
+Music Assistant コンテナ名に置き換えてください。Watcher も `v1.2.4` の
 `install_watcher_addon.sh` を保存し、同じ `--repo-owner`、`--ref`、`--ma-id` で
 再生成します。Home Assistant の **設定 → アプリ** でローカルアプリを再読み込みし、
 Provider Watcher を再ビルドまたは再インストールしてから起動してください。
 インストーラ再実行だけでは、インストール済み Watcher のイメージは更新されません。
 正常動作を確認するまでは `auto_update: false` を維持します。問題が出た場合は同じ
-手順の両方のタグを `v1.2.2` に戻します。
+手順の両方のタグを `v1.2.3` に戻します。
 
 `--release-only` は安定リリースの取得失敗時に停止します。本家の既定動作である
 未検証の `main` へのフォールバックを使いません。`--ref` とは併用できません。
