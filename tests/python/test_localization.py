@@ -185,3 +185,188 @@ def test_metadata_cache_calls_include_locale(provider, monkeypatch):
     values[ytm.CONF_METADATA_LANGUAGE] = "en-US"
     assert asyncio.run(probe(provider, "same-id")) == "same-id"
     assert captured == ["ja-JP", "en-US"]
+
+
+def _song_row(video_id, title, artist):
+    """One search row in the shape YouTube Music sends for a catalog song."""
+    return {
+        "musicResponsiveListItemRenderer": {
+            "flexColumns": [
+                {
+                    "musicResponsiveListItemFlexColumnRenderer": {
+                        "text": {"runs": [{"text": title}]}
+                    }
+                },
+                {
+                    "musicResponsiveListItemFlexColumnRenderer": {
+                        "text": {
+                            "runs": [
+                                {
+                                    "text": artist,
+                                    "navigationEndpoint": {
+                                        "browseEndpoint": {
+                                            "browseId": "UCfixture",
+                                            "browseEndpointContextSupportedConfigs": {
+                                                "browseEndpointContextMusicConfig": {
+                                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                }
+                                            },
+                                        }
+                                    },
+                                },
+                                {"text": " • "},
+                                {"text": "3:45"},
+                            ]
+                        }
+                    }
+                },
+            ],
+            "overlay": {
+                "musicItemThumbnailOverlayRenderer": {
+                    "content": {
+                        "musicPlayButtonRenderer": {
+                            "playNavigationEndpoint": {
+                                "watchEndpoint": {
+                                    "videoId": video_id,
+                                    "watchEndpointMusicSupportedConfigs": {
+                                        "watchEndpointMusicConfig": {
+                                            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+
+def _search_response(shelf_title, rows):
+    return {
+        "contents": {
+            "tabbedSearchResultsRenderer": {
+                "tabs": [
+                    {
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": {"runs": [{"text": shelf_title}]},
+                                                "contents": rows,
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    }
+
+
+def _serve(monkeypatch, client, payload):
+    """Answer every request of a real ytmusicapi client with ``payload``."""
+    import json
+
+    def send(request, **kwargs):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(payload, ensure_ascii=False).encode()
+        return response
+
+    monkeypatch.setattr(client._session, "send", send)
+
+
+# "曲" is the title YouTube Music gives the songs shelf in Japanese. ytmusicapi
+# 1.12.2 and 1.12.3 (the version Music Assistant pins) compared it against the
+# English "song" and dropped it; 1.12.4 compares against its own translation,
+# "曲", and drops any other wording, which "トラック" stands in for.
+@pytest.mark.parametrize("shelf_title", ["曲", "トラック"])
+def test_japanese_keyword_search_finds_songs_on_real_ytmusicapi(
+    provider, monkeypatch, shelf_title
+):
+    configure(provider, "ja-JP")
+    monkeypatch.setattr(
+        "ytmusicapi.ytmusic.get_visitor_id", lambda *a: {"X-Goog-Visitor-Id": "fixture"}
+    )
+    client = provider._create_ytmusic_client()
+    _serve(
+        monkeypatch,
+        client,
+        _search_response(shelf_title, [_song_row("songfixture", "アイドル", "YOASOBI")]),
+    )
+    provider._ytmusic = client
+    try:
+        results = asyncio.run(provider.search("YOASOBI", [ytm.MediaType.TRACK]))
+    finally:
+        client._session.close()
+    assert [t.item_id for t in results.tracks] == ["songfixture"]
+    assert results.tracks[0].name == "アイドル"
+    assert results.tracks[0].artists[0].name == "YOASOBI"
+
+
+def test_english_client_keeps_ytmusicapi_shelf_check(provider, monkeypatch):
+    """English shelf titles match ytmusicapi's check, which also guards against
+    padding shelves of another type, so an English client is left as is."""
+    configure(provider, "en-US")
+    client = provider._create_ytmusic_client()
+    try:
+        assert "_send_request" not in vars(client)
+    finally:
+        client._session.close()
+
+
+def test_shelf_titles_dropped_only_from_filtered_search():
+    calls = []
+
+    class Client:
+        def _send_request(self, endpoint, body, additionalParams=""):
+            calls.append((endpoint, additionalParams))
+            return _search_response("曲", [])
+
+    client = Client()
+    ytm._keep_localized_search_shelves(client)
+
+    def shelf(response):
+        tabs = response["contents"]["tabbedSearchResultsRenderer"]["tabs"]
+        return tabs[0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0][
+            "musicShelfRenderer"
+        ]
+
+    filtered = client._send_request("search", {"query": "q", "params": "fixture"}, "&x=1")
+    assert "title" not in shelf(filtered)
+    assert calls[-1] == ("search", "&x=1")
+    # Unfiltered searches never hit the check; other endpoints are untouched.
+    assert "title" in shelf(client._send_request("search", {"query": "q"}))
+    assert "title" in shelf(client._send_request("browse", {"params": "fixture"}))
+
+
+def test_shelf_fix_tolerates_unexpected_shapes():
+    class Client:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def _send_request(self, endpoint, body):
+            return self.payload
+
+    bare = {
+        "contents": {
+            "sectionListRenderer": {
+                "contents": [{"musicShelfRenderer": {"title": {}, "contents": []}}]
+            }
+        }
+    }
+    for payload in ({}, {"contents": None}, {"contents": {"tabbedSearchResultsRenderer": {}}}, bare):
+        client = Client(payload)
+        ytm._keep_localized_search_shelves(client)
+        assert client._send_request("search", {"params": "p"}) is payload
+    assert "title" not in bare["contents"]["sectionListRenderer"]["contents"][0]["musicShelfRenderer"]
+    # A client without the request method is left alone.
+    plain = object()
+    ytm._keep_localized_search_shelves(plain)

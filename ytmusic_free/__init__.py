@@ -1055,6 +1055,73 @@ def _stream_encode(url: str | None) -> tuple[str, str, str] | None:
     return encode if all(encode) else None
 
 
+def _search_result_shelves(response: Any) -> list[dict[str, Any]]:
+    """Return the ``musicShelfRenderer`` dicts of a raw search response."""
+    contents = response.get("contents") if isinstance(response, dict) else None
+    if not isinstance(contents, dict):
+        return []
+    # A search answers either with tabs (the usual web shape) or with a bare
+    # section list; ytmusicapi accepts both, so both are handled here.
+    roots = [contents]
+    tabs = (contents.get("tabbedSearchResultsRenderer") or {}).get("tabs")
+    if isinstance(tabs, list):
+        roots = [
+            ((tab or {}).get("tabRenderer") or {}).get("content") or {}
+            for tab in tabs
+            if isinstance(tab, dict)
+        ]
+    shelves: list[dict[str, Any]] = []
+    for root in roots:
+        sections = (root.get("sectionListRenderer") or {}).get("contents") if isinstance(root, dict) else None
+        for section in sections if isinstance(sections, list) else []:
+            shelf = section.get("musicShelfRenderer") if isinstance(section, dict) else None
+            if isinstance(shelf, dict):
+                shelves.append(shelf)
+    return shelves
+
+
+def _keep_localized_search_shelves(client: Any) -> None:
+    """Stop ytmusicapi discarding every localized shelf of a filtered search.
+
+    ytmusicapi 1.12.2 started skipping a filtered search's result shelf unless
+    the shelf title contains the filter's stem. It compared the English stem
+    ("song") against the title YouTube Music prints in the client's language
+    ("曲"), so with any language but English every filtered search came back
+    empty. This provider runs nothing but filtered searches and defaults to
+    ja-JP, so keyword search found nothing at all, while a pasted link still
+    produced a row (get_track falls back to a bare track when lookups fail).
+    1.12.4 compares against its own gettext translation instead, which still
+    drops a shelf wherever that word differs from YouTube Music's.
+
+    Music Assistant ships a pinned ytmusicapi that satisfies the manifest's
+    floor, so the installed version cannot be relied on. Removing the shelf
+    title from filtered search responses skips the check on every version,
+    which is how filtered search behaved up to 1.12.1. The title is only
+    copied into each result's ``category`` field, which nothing here reads.
+    Results are still parsed as the filtered type, and ``_text_search``
+    dispatches on that type as before.
+
+    Hooks ``_send_request``, ytmusicapi's one request method. If a future
+    version renames it, this does nothing and search behaves as ytmusicapi
+    decides.
+    """
+    send_request = getattr(client, "_send_request", None)
+    if not callable(send_request):
+        return
+
+    @wraps(send_request)
+    def _send_request(endpoint: str, body: Any, *args: Any, **kwargs: Any) -> Any:
+        response = send_request(endpoint, body, *args, **kwargs)
+        # Only a filtered search carries "params"; the check never applies to
+        # an unfiltered one, and no other endpoint is touched.
+        if endpoint == "search" and isinstance(body, dict) and body.get("params"):
+            for shelf in _search_result_shelves(response):
+                shelf.pop("title", None)
+        return response
+
+    client._send_request = _send_request
+
+
 def _home_row_ids(titles: list[str]) -> list[str]:
     """Stable, unique recommendation row ids for the home feed titles, in order.
 
@@ -1596,10 +1663,13 @@ class YoutubeMusicFreeProvider(MusicProvider):
         if auth:
             options.update(auth=auth, user=user)
         try:
-            return ytmusicapi.YTMusic(**options)
+            client = ytmusicapi.YTMusic(**options)
         except Exception:
             session.close()
             raise
+        if language != "en":
+            _keep_localized_search_shelves(client)
+        return client
 
     @property
     def _metadata_locale(self) -> str:
